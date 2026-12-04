@@ -141,6 +141,20 @@ def verify_card(card_text: str, letters: list[dict]) -> list[str]:
     return errors
 
 
+def attach_extras(a) -> list[str]:  # #7369
+    return ["--hold-words-ok", a.hold_words_ok] if a.hold_words_ok else []
+
+
+def filing_extras(update: bool, a) -> list[str]:  # #7369
+    """Extra file_for_review flags: --update, the dedup answer, and the card-lint waiver."""
+    extra = ["--update"] if update else []
+    if a.not_duplicate_of:
+        extra += ["--not-duplicate-of", a.not_duplicate_of, "--why", a.why]
+    if a.card_lint_waiver:
+        extra += ["--card-lint-waiver", a.card_lint_waiver]
+    return extra
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.review_card")
     ap.add_argument("--ids", required=True,
@@ -159,6 +173,10 @@ def main(argv=None) -> int:
                     help="do not run the automatic fact check; the card says why")
     ap.add_argument("--not-duplicate-of", help="card the dedup guard matched, when this is a new subject")
     ap.add_argument("--why", help="one line: why it is not a duplicate (with --not-duplicate-of)")
+    ap.add_argument("--hold-words-ok", metavar="WHY",
+                    help="the card says 'not yet' etc. about the letters' subject, not about holding the send")  # #7369
+    ap.add_argument("--card-lint-waiver", metavar="WHY",
+                    help="file_for_review's wall-of-rows lint: the letters' own record/source lists are the rows")  # #7369
     a = ap.parse_args(argv)
     if bool(a.not_duplicate_of) != bool(a.why):
         raise SystemExit("--not-duplicate-of and --why go together")
@@ -207,9 +225,7 @@ def main(argv=None) -> int:
     tmp.write_text(body, encoding="utf-8")
     try:
         # --update only rewrites an existing card; file_for_review refuses it for a new one.
-        update = ["--update"] if (REVIEW_DIR / a.filename).exists() else []
-        if a.not_duplicate_of:
-            update += ["--not-duplicate-of", a.not_duplicate_of, "--why", a.why]
+        update = filing_extras((REVIEW_DIR / a.filename).exists(), a)  # #7369
         subprocess.run([sys.executable, str(PANTHEON / "scripts" / "file_for_review.py"),
                         *update, "--filename", a.filename, "--type", a.type,
                         "--title", a.title, "--expires", a.expires, "--body-file", str(tmp)],
@@ -223,7 +239,8 @@ def main(argv=None) -> int:
     print(f"VERIFIED: {len(letters)} letters reassemble byte for byte from {a.filename}")
     if a.attach:
         subprocess.run([sys.executable, str(PANTHEON / "scripts" / "card_action_attach.py"),
-                        "resistor", a.filename, "--ids", ids, "--expires", a.expires],
+                        "resistor", a.filename, "--ids", ids, "--expires", a.expires,
+                        *attach_extras(a)],
                        check=True, cwd=PANTHEON)
     return 0
 

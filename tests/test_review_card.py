@@ -73,3 +73,19 @@ def test_record_block_is_reviewer_only(monkeypatch):
     assert card.count("Their record on this topic") == 2
     assert "[reported, unverified]" in card
     assert verify_card(card, letters) == []  # the block never enters a letter
+
+
+def test_filing_extras_pass_card_lint_waiver():  # #7369
+    from types import SimpleNamespace as NS
+    from src.review_card import filing_extras
+    a = NS(not_duplicate_of=None, why=None, card_lint_waiver="rows are the letters' own lists")
+    assert filing_extras(False, a) == ["--card-lint-waiver", "rows are the letters' own lists"]
+    b = NS(not_duplicate_of="x.md", why="new subject", card_lint_waiver=None)
+    assert filing_extras(True, b) == ["--update", "--not-duplicate-of", "x.md", "--why", "new subject"]
+
+
+def test_attach_extras_pass_hold_words_ok():  # #7369
+    from types import SimpleNamespace as NS
+    from src.review_card import attach_extras
+    assert attach_extras(NS(hold_words_ok="'not yet' is about bill cosponsors")) == ["--hold-words-ok", "'not yet' is about bill cosponsors"]
+    assert attach_extras(NS(hold_words_ok=None)) == []
