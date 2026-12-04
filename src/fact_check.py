@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any, Callable
 
 from src import three_opinion as t
@@ -45,16 +46,37 @@ def load_claims(path: str) -> list[dict]:
     return data
 
 
+CLAIM_SOURCE_CHARS = 5_000_000  # #7396: the 12,000-char letter-check cap cut a 158 KB Record page before the quotes
+RESISTOR_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _snapshot_text(path: str) -> str:
+    """Text of a saved local source snapshot (#7396): .htm/.html through html_to_text, else raw (API JSON, XML)."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = RESISTOR_ROOT / p
+    raw = p.read_text(encoding="utf-8")
+    return t.html_to_text(raw) if p.suffix.lower() in (".htm", ".html") else raw
+
+
 def check_claims(claims: list[dict], fetch: Callable = t.fetch_sources) -> list[dict]:
-    """Return copies of claims with status and why added."""
+    """Return copies of claims with status and why added.
+
+    A claim may carry "file": a saved local snapshot of its source (Congress.gov API JSON, roll-call XML,
+    a govinfo page) for when the public URL refuses us (#7396). The claim's "url" stays the public
+    citation; the quote is looked for in the snapshot instead of the fetched page.
+    """
     urls: list[str] = []
     for c in claims:
         u = normalize_url(str(c.get("url") or ""))
-        if u and u not in urls:
+        if u and not c.get("file") and u not in urls:
             urls.append(u)
     by_url: dict[str, dict] = {}
     if urls:
-        results = list(fetch(urls))
+        try:
+            results = list(fetch(urls, per_source_chars=CLAIM_SOURCE_CHARS))
+        except TypeError:  # a fetch stand-in without the cap argument
+            results = list(fetch(urls))
         by_url = {r.get("url"): r for r in results}  # match by url only, never by position
     out: list[dict] = []
     for c in claims:
@@ -63,6 +85,16 @@ def check_claims(claims: list[dict], fetch: Callable = t.fetch_sources) -> list[
         quote = t._norm(str(c.get("quote") or ""))
         if not u:
             item["status"], item["why"] = "UNSOURCED", "no source given"
+        elif c.get("file"):
+            try:
+                text = _snapshot_text(str(c["file"]))
+            except OSError as exc:
+                item["status"], item["why"] = "SOURCE_UNREACHABLE", f"saved snapshot unreadable: {exc}"
+            else:
+                if len(quote) >= t.MIN_QUOTE_CHARS and quote in t._norm(text):
+                    item["status"], item["why"] = "CONFIRMED", f"quote found in saved snapshot {c['file']}"
+                else:
+                    item["status"], item["why"] = "QUOTE_NOT_FOUND", "quote not found in the saved snapshot"
         else:
             rec = by_url.get(u)
             if not rec or not rec.get("ok"):
@@ -97,7 +129,8 @@ def render_claims_section(checked: list[dict]) -> str:
         for c in ok:
             lines.append(
                 f"| {_cell(_san(c.get('claim')))} | {_cell(_san(c.get('kind', '')))} | "
-                f"{_cell(normalize_url(str(c.get('url') or '')))} |"
+                f"{_cell(normalize_url(str(c.get('url') or '')))}"
+                f"{' (saved snapshot ' + _cell(Path(str(c['file'])).name) + ')' if c.get('file') else ''} |"
             )
     else:
         lines.append("(none confirmed)")
@@ -236,6 +269,7 @@ def title_prefix(result: dict) -> str:
 def _san(text: Any) -> str:
     s = re.sub(r"\s+", " ", str(text)).strip()
     s = s.replace("|", "/").replace("\u2014", "-").replace("\u2013", "-")
+    s = s.replace("<", "(").replace(">", ")")  # #7396: a "<why>" in a refusal reason read as raw HTML and blocked the approve buttons
     return re.sub(r"safe to send", "[phrase removed]", s, flags=re.IGNORECASE)
 
 
