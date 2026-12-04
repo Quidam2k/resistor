@@ -155,7 +155,94 @@ def filing_extras(update: bool, a) -> list[str]:  # #7369
     return extra
 
 
+OUT_RE = re.compile(r"left out|stay(?:s)? out|exclud\w+|omit\w*|(?:out of|cut from|removed from|not in) the letters?|"
+                    r"were? (?:cut|dropped|removed)|none (?:of them )?(?:is|are) in the letters?", re.I)  # #7396
+WAIVER_LOG = Path(__file__).resolve().parent.parent / "data" / "runtime" / "unconfirmed_ok.jsonl"
+
+
+def claims_gate(checked, letters, intro: str, waiver: str, claims_err: str = "") -> tuple[list[str], list[dict]]:
+    """Fail-closed filing gate (#7396). Returns (refusals, leaked). A waiver clears the first two refusals only;
+    a card whose prose says claims are out while they are in the letters is never allowed."""
+    if checked is None:
+        errs = [f"the claims table could not be checked ({claims_err}); fix the claims file or pass --unconfirmed-ok WHY"]
+        return ([] if waiver else errs), []
+    leaked = fact_check.leaked_claims(checked, letters)
+    errs = []
+    if not any(c.get("status") == "CONFIRMED" for c in checked):
+        errs.append("0 claims confirmed: a send card needs the claims checked against a source (save a snapshot "
+                    "with file= in the claims JSON, or pass --unconfirmed-ok WHY)")
+    if leaked:
+        shown = "; ".join(f"{fact_check._san(c.get('claim'))[:90]} ({c.get('leak')})" for c in leaked[:5])
+        errs.append(f"{len(leaked)} unconfirmed claim(s) are still in the letter text: {shown}"
+                    f"{' ...' if len(leaked) > 5 else ''}. Cut or soften them, back them with a saved source, "
+                    "or pass --unconfirmed-ok WHY")
+    if waiver:
+        errs = []
+    if leaked and OUT_RE.search(intro or ""):
+        errs.append("the card's own text says claims are left out or cut, but unconfirmed claims are in the "
+                    "letters; a waiver cannot cover that contradiction (fix the text or the letters)")
+    return errs, leaked
+
+
+def waiver_line(why: str, checked, leaked) -> str:
+    n_ok = sum(1 for c in checked or [] if c.get("status") == "CONFIRMED")
+    n_bad = len(fact_check.unconfirmed(checked or []))
+    return (f"**Filed with unconfirmed claims still in the letters: {fact_check._san(why)}.** "
+            f"Confirmed {n_ok}, not confirmed {n_bad}, of which {len(leaked)} appear in the letter text. "
+            "Read those as unchecked.")
+
+
+def log_waiver(a, ids: list[int], n_leaked: int) -> None:
+    import json
+    from datetime import datetime
+    WAIVER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with WAIVER_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "card": a.filename,
+                            "letters": ids, "leaked": n_leaked, "why": a.unconfirmed_ok}) + "\n")
+
+
+def pull_card(card: str, reason: str, by: str, *, run=subprocess.run, getter=get_letter_by_id, rejector=None) -> dict:
+    """Yank a bad card in one call (#7396): reject every queued letter on it, then archive it (the Pantheon
+    tool also withdraws the approve buttons). Letters that are not pending_approval are left alone and listed."""
+    if rejector is None:
+        from src.outbox import reject_letter as rejector
+    if not (reason or "").strip() or Path(card).name != card or not card.endswith(".md"):
+        raise SystemExit("--pull needs a card file name in notes/review and a non-empty --reason")  # before anything is rejected
+    text = (REVIEW_DIR / card).read_text(encoding="utf-8")
+    ids = sorted({int(x) for x in re.findall(r"^<!-- assemble #(\d+):", text, flags=re.M)}
+                 | {int(x) for x in re.findall(r"\[\[action:approve:(\d+)\]\]", text)})
+    if not ids:
+        raise SystemExit(f"{card} names no letters (no assemble lines or approve buttons); nothing pulled")
+    rejected, left = [], {}
+    for i in ids:
+        row = getter(i)
+        if row and row.get("status") == "pending_approval":
+            rejector(i, f"card pulled: {reason}")
+            row = getter(i)  # an approval may have won the race: say so instead of claiming a rejection
+            if (row or {}).get("status") == "rejected":
+                rejected.append(i)
+                continue
+        left[i] = (row or {}).get("status", "missing")
+    r = run([sys.executable, str(PANTHEON / "scripts" / "review_dispose.py"), card, "archive",
+             "--reason", reason, "--by", by], cwd=PANTHEON)
+    return {"card": card, "rejected": rejected, "left_alone": left, "archive_exit": r.returncode}
+
+
+def pull_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="python -m src.review_card --pull")
+    ap.add_argument("--pull", required=True, metavar="CARD", help="card file name in Pantheon notes/review")
+    ap.add_argument("--reason", required=True)
+    ap.add_argument("--by", default="orolo")
+    a = ap.parse_args(argv)
+    res = pull_card(a.pull, a.reason, a.by)
+    print(f"PULLED {res['card']}: rejected letters {res['rejected'] or 'none'}; "
+          f"left alone {res['left_alone'] or 'none'}; archive exit {res['archive_exit']}")
+    return 0 if res["archive_exit"] == 0 else 1
+
+
 def main(argv=None) -> int:
+    if "--pull" in (sys.argv[1:] if argv is None else argv):
+        return pull_main(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="python -m src.review_card")
     ap.add_argument("--ids", required=True,
                     help="comma-separated ids; separate batches (one shared body each) with /")
@@ -177,7 +264,11 @@ def main(argv=None) -> int:
                     help="the card says 'not yet' etc. about the letters' subject, not about holding the send")  # #7369
     ap.add_argument("--card-lint-waiver", metavar="WHY",
                     help="file_for_review's wall-of-rows lint: the letters' own record/source lists are the rows")  # #7369
+    ap.add_argument("--unconfirmed-ok", metavar="WHY",
+                    help="file even though unconfirmed claims are still in the letters, or none confirmed; "
+                         "the reason goes at the top of the card and in its title, and is logged (#7396)")
     a = ap.parse_args(argv)
+    a.unconfirmed_ok = (a.unconfirmed_ok or "").strip() or None  # #7396: a blank waiver is no waiver
     if bool(a.not_duplicate_of) != bool(a.why):
         raise SystemExit("--not-duplicate-of and --why go together")
     groups = [[get_letter_by_id(int(x)) for x in g.split(",")] for g in a.ids.split("/")]
@@ -192,13 +283,24 @@ def main(argv=None) -> int:
     intro = Path(a.intro_file).read_text(encoding="utf-8") if a.intro_file else ""
     sections = []
     if a.claims:
+        checked, claims_err = None, ""
         try:
-            sections.append(fact_check.render_claims_section(
-                fact_check.check_claims(fact_check.load_claims(a.claims))))
-        except Exception as exc:  # advisory: say so on the card, never abort filing
+            checked = fact_check.check_claims(fact_check.load_claims(a.claims))
+        except Exception as exc:  # #7396: fail closed; it used to file with "could not be checked"
+            claims_err = f"{type(exc).__name__}: {fact_check._san(exc)[:200]}"
+        errs, leaked = claims_gate(checked, letters, intro, a.unconfirmed_ok, claims_err)
+        if errs:
+            raise SystemExit("REFUSED to file this card (#7396), nothing was filed:\n- " + "\n- ".join(errs))
+        if a.unconfirmed_ok and (leaked or claims_err or not any(c.get("status") == "CONFIRMED" for c in checked or [])):
+            intro = waiver_line(a.unconfirmed_ok, checked, leaked) + "\n\n" + intro
+            a.title = "UNCONFIRMED CLAIMS: " + a.title
+            log_waiver(a, [l["id"] for l in letters], len(leaked))
+        if checked is not None:
+            sections.append(fact_check.render_claims_section(checked, waived=bool(leaked)))
+        else:
             sections.append("## Claims and sources (checked before drafting)\n\n"
-                            f"The claims table could not be checked ({type(exc).__name__}: "
-                            f"{fact_check._san(exc)[:200]}). Treat every outside fact in the letters as unchecked.")
+                            f"The claims table could not be checked ({claims_err}). "
+                            "Treat every outside fact in the letters as unchecked.")
     if a.skip_fact_check:
         note = f"\n\nThese letters have NO Sources list: {unsourced}." if unsourced else ""
         sections.append("## Fact check (advisory)\n\n"

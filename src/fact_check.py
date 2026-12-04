@@ -114,11 +114,39 @@ def unconfirmed(checked: list[dict]) -> list[dict]:
     return [c for c in checked if c.get("status") != "CONFIRMED"]
 
 
+_TOKEN_RE = re.compile(
+    r"\b(?:H\.?\s?R\.?|S\.?|H\.?\s?J\.?\s?Res\.?|H\.?\s?Res\.?)\s?\d{2,5}\b"  # bill numbers
+    r"|\$[\d,.]+\w*|\b\d[\d,.]*\s?(?:percent|%)|\b\d{1,3}(?:,\d{3})+\b"  # money, percents, big numbers
+    r"|\b(?:roll(?:\s+call)?|vote|petition)\s+\d+\b", re.I)  # roll calls, petitions
+
+
+def claim_tokens(text: str) -> set[str]:
+    """Distinctive facts in a claim (bill numbers, figures, roll calls), lowercased with spaces and dots removed."""
+    return {re.sub(r"[\s.]", "", m.group(0)).lower().rstrip(",").replace("%", "percent") for m in _TOKEN_RE.finditer(text or "")}
+
+
+def leaked_claims(checked: list[dict], letters: list[dict]) -> list[dict]:
+    """Unconfirmed claims that still show up in a letter (#7396): the claim's quote or text appears
+    verbatim, or one of its distinctive tokens does. A net, not a proof: a paraphrase with no bill
+    number, figure or quote can slip through."""
+    bodies = [str(L.get("body") or "") for L in letters]
+    joined = t._norm(" ".join(bodies))
+    letter_tokens = claim_tokens(" ".join(bodies))
+    out = []
+    for c in unconfirmed(checked):
+        quote, text = t._norm(str(c.get("quote") or "")), t._norm(str(c.get("claim") or ""))
+        hit = [x for x in (quote, text) if len(x) >= t.MIN_QUOTE_CHARS and x in joined]
+        toks = claim_tokens(str(c.get("claim") or "")) & letter_tokens
+        if hit or toks:
+            out.append({**c, "leak": "text" if hit else "tokens: " + ", ".join(sorted(toks))})
+    return out
+
+
 def _cell(text: Any) -> str:
     return re.sub(r"[|\r\n]", " ", str(text))
 
 
-def render_claims_section(checked: list[dict]) -> str:
+def render_claims_section(checked: list[dict], waived: bool = False) -> str:
     """Markdown section for the claims check."""
     if not checked:
         return ""
@@ -140,8 +168,10 @@ def render_claims_section(checked: list[dict]) -> str:
             "",
             "## Couldn't confirm, where did you hear this?",
             "",
-            "These stay out of the letters unless you tell me where you heard them. "
-            "If you remember the source, say so; if not, they remain out.",
+            ("These are NOT confirmed, and some of them are still in the letters (see the waiver line at the top). "
+             "Read them as unchecked." if waived else
+             "These stay out of the letters unless you tell me where you heard them. "
+             "If you remember the source, say so; if not, they remain out."),
             "",
         ]
         for c in bad:
@@ -183,14 +213,14 @@ def _paragraphs(body: str, user: Any) -> list[str]:
     return [p for p in paras if p and not p.startswith(("Dear ", "Sincerely"))]
 
 
-def review_text(letters: list[dict], user: Any) -> str:
+def review_text(letters: list[dict], user: Any, always_label: bool = False) -> str:
     """One text for the batch: shared paragraphs once, then each letter's own."""
     per = [_paragraphs(str(L.get("body", "")), user) for L in letters]
     if not per:
         return ""
     shared = [p for p in dict.fromkeys(per[0]) if all(p in other for other in per)]
     out = list(shared)
-    if len(letters) > 1:  # #14868: without a label, one rep's "you said" reads as another's
+    if len(letters) > 1 or always_label:  # #14868: without a label, one rep's "you said" reads as another's
         for L, paras in zip(letters, per):
             out.append(f"(The following letter is addressed to {_addressee(L)}.)")
             out += [p for p in dict.fromkeys(paras) if p not in shared]
@@ -229,9 +259,40 @@ def _counts(rows: list[dict]) -> dict:
     return counts
 
 
+PROMPT_BUDGET = 60_000  # #7396: chars of letter text + sources in one Codex prompt; the audience gate stops at 100K and the prompt adds wrapper text, URLs and labels
+
+
+def merge_results(parts: list[dict]) -> dict:
+    """Merge per-letter check_letters results into one (#7396). Never raises; all-error parts return the first."""
+    ok = [p for p in parts if p.get("status") not in ("ERROR", "NO_SOURCES")]
+    if not ok:
+        return parts[0] if parts else {"status": "ERROR", "error": "nothing to check"}
+    stats = [p["status"] for p in ok]
+    status = "INCOMPLETE" if "INCOMPLETE" in stats or len(ok) < len(parts) else (
+        "FLAGS" if "FLAGS" in stats else stats[0])
+    out: dict = {"status": status, "ran": [], "not_ran": [], "sources": [], "counts": {}, "flags": [],
+                 "contradicted": False}
+    for n, p in enumerate(parts, 1):  # a letter that could not be checked says so; it is never dropped silently
+        if p not in ok:
+            out["not_ran"].append([f"letter {n}", p.get("error") or p.get("status")])
+    seen: set = set()
+    for p in ok:
+        out["ran"] += [x for x in (p.get("ran") or []) if x not in out["ran"]]
+        out["not_ran"] += [x for x in (p.get("not_ran") or []) if x not in out["not_ran"]]
+        for src in p.get("sources") or []:
+            if src.get("url") not in seen:
+                seen.add(src.get("url"))
+                out["sources"].append(src)
+        for k, v in (p.get("counts") or {}).items():
+            out["counts"][k] = out["counts"].get(k, 0) + v
+        out["flags"] += [x for x in (p.get("flags") or []) if x not in out["flags"]]
+        out["contradicted"] = out["contradicted"] or bool(p.get("contradicted"))
+    return out
+
+
 def check_letters(letters: list[dict], legs: tuple = ("sonnet", "opus", "codex"),
                   runner: Callable = t.run_leg, fetch: Callable = t.fetch_sources,
-                  user: Any = None) -> dict:
+                  user: Any = None, _split: bool = False) -> dict:
     """Run the three-opinion check over a batch. Never raises."""
     try:
         if user is None:
@@ -243,8 +304,14 @@ def check_letters(letters: list[dict], legs: tuple = ("sonnet", "opus", "codex")
                     urls.append(u)
         if not urls:
             return {"status": "NO_SOURCES"}
-        text = review_text(letters, user)
+        text = review_text(letters, user, always_label=_split)
         sources = fetch(urls)
+        size = len(text) + sum(len(x.get("text") or "") for x in sources if x.get("ok"))
+        if len(letters) > 1 and size > PROMPT_BUDGET:  # #7396: one prompt for a big batch trips the audience gate ("text too long to judge") and no leg runs
+            have = {x.get("url"): x for x in sources}
+            parts = [check_letters([L], legs, runner, lambda us, _h=have: [_h[u] for u in us if u in _h], user, _split=True)
+                     for L in letters]
+            return merge_results(parts)
         legs_out = t.run_review(text, sources, legs=legs, runner=runner)
         cons = t.consensus(legs_out, t.split_sentences(text))
         rows = cons.get("rows") or []
