@@ -5,6 +5,8 @@ _Living doc. Updated each session. Two halves: what we write about (Issue Pipeli
 Status key: `proposed` (surfaced, not yet chosen) · `queued` · `sent` · `parked` · `landed` (rep acted)
 
 ### Active / recently sent
+- **TICKLER ~2026-01-05: billionaire income tax for the new Finance chair (asg 16485)**: draft when Wyden takes the Finance gavel (new Congress convenes 1/3). Wyden: early markup of S.2845; Merkley: thanks + push (already cosponsors S.2845); Hoyle: cosponsor H.R.5427 (not on it as of 12/7). Deferred 12/7 so it does not pile onto 5 pending Wyden letters; the author can pull it forward any time.
+- **12/8 launch batch (asg 16485)**: Iran stopgap #141 Wyden fax, #142 Merkley fax, #143 Hoyle Lob (or call). Stock ban #135-137 and MediKids #138/#139/#144 re-carded with Hoyle call-or-mail (#140 web form rejected: no manual form pasting). Crypto #113/#124/#125 unchanged.
 - **RCV cosponsorship (S.3425 / H.R.6589)** — `sent` 2026-08-18 to Wyden, Merkley, Hoyle. Next: follow-up round WITH response-invitation language; watch for cosponsorship movement.
 - **Vote day: voted against, not for (#4868, #9387, #9447)**: `queued` 2026-10-25. #73 Merkley fax, #74 Hoyle Lob, #75 Wyden fax (RCV follow-up; opener "I voted on October 24, and you could be forgiven for thinking that I voted for your party", so it fits any Democrat), #66 DPO fax, #67 DNC Lob (platform plank). #64/#65 retired. Offered on the card, not drafted: Kotek, Fahey, Manning.
 - **Hawaii-style limits on corporate election spending (Citizens United, #9387)**: `queued` (held_next_round) 2026-10-25. #68 Fahey, #69 Manning by email. Hawaii Act 11 is in federal court (Grassroot Institute v. Lopez); Montana I-194 is decided 11/3, so refresh the facts before sending. Kotek is still to be added.
