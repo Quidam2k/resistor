@@ -2,7 +2,7 @@
 
 When the user says **"update your research"** (or "refresh the research", "what's new"), run every step below, in order, and end with the **Coverage report**. Do not skip a step silently: a skipped step goes in the report as SKIPPED with the reason. Nothing is drafted or sent by this recipe; options come out the far end (step 7).
 
-Last full run: 2026-11-30 (data/sessions/2026-11-30-research-refresh.md).
+Last full run: 2026-12-07 (data/sessions/2026-12-07-research-refresh.md), #7564.
 
 ## Inputs that define "everything the user cares about"
 1. `docs/issues-list.md` (LOCAL ONLY, gitignored, regenerate if missing) — the user's issues, built from his past letters, session notes, ROADMAP, memory and git history (first built 2026-11-30). **Maintain it:** at the end of every run add new topics from letters/asks/research requests since the last run; ask the user for additions about once a month.
