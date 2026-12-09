@@ -459,3 +459,25 @@ def test_surname_drops_generational_suffix(name, expected):
 ])
 def test_clean_quote_drops_dialogue_tag(raw, expected):
     assert rep_media.clean_quote(raw) == expected
+
+
+def test_cli_discover_is_locked_down(monkeypatch):  # #16788
+    """Search results are outside text: no user settings (they allow python -c), no MCP, WebSearch only."""
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = json.dumps({"result": "[]"})
+        stderr = ""
+
+    def fake_run(argv, **kw):
+        seen["argv"] = list(argv)
+        return Done()
+
+    monkeypatch.setattr(rep_media.subprocess, "run", fake_run)
+    rep_media.cli_discover("find quotes")
+    argv = seen["argv"]
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert argv[argv.index("--tools") + 1] == "WebSearch"
+    assert "--strict-mcp-config" in argv
+    assert "--mcp-config" not in argv

@@ -94,8 +94,9 @@ def credit_backend(leave_usd=12.0):
 def cli_discover(prompt):
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     result = subprocess.run(
-        ["claude", "-p", "--model", "claude-haiku-5-5",
-         "--allowedTools", "WebSearch", "--output-format", "json"],
+        ["claude", "-p", "--model", "claude-haiku-5-5",  # #16788 search results are outside text:
+         "--setting-sources", "", "--tools", "WebSearch", "--strict-mcp-config",  # no user allow rules (python -c), no MCP
+         "--no-session-persistence", "--allowedTools", "WebSearch", "--output-format", "json"],
         input=prompt, capture_output=True, text=True, encoding="utf-8",
         timeout=600, **options,
     )
