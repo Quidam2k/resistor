@@ -41,6 +41,19 @@ def write_deny_hook(cwd: Path) -> None:
         encoding="utf-8")
 
 
+def check_host_gate(command: list, cwd: Path) -> None:
+    """Raise unless the host's agy call carries BOTH denials: the --settings deny list
+    (with every action in DENY_ACTIONS) and a workspace deny-all hook in cwd."""
+    try:
+        deny = set(json.loads(command[command.index("--settings") + 1])["permissions"]["deny"])
+        hook = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        matchers = [h.get("matcher") for v in hook.values() for h in v.get("PreToolUse", [])]
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError, OSError) as exc:
+        raise OSError(f"host agy call is not tool-gated: {type(exc).__name__}") from exc
+    if not {f"{a}(*)" for a in DENY_ACTIONS} <= deny or ".*" not in matchers:
+        raise OSError("host agy call is not fully tool-gated; refusing to run")
+
+
 def tools_that_ran(stdout: str) -> list[str]:
     """Names of tool or subagent steps that completed, from agy's event stream."""
     ran = []
@@ -66,13 +79,15 @@ def gemini(model: str, prompt: str, timeout_s: float) -> dict:
     seen = {}
 
     def runner(command, **kw):
-        write_deny_hook(Path(kw["cwd"]))
-        done = run_windowless(command + ["--settings", deny_settings()], **kw)
+        check_host_gate(command, Path(kw["cwd"]))  # Pantheon #16787 owns the gate now; refuse a host that didn't set it
+        done = run_windowless(command, **kw)
         seen["stdout"] = done.stdout or ""
         return done
 
     out = agy_generate(prompt, model, runner=runner, timeout_s=timeout_s)
-    ran = tools_that_ran(seen.get("stdout", ""))
+    if "tools_ran" not in out:
+        return {"ok": False, "error": "host agy_generate has no tool gate (#16787); refusing the reply"}
+    ran = list(out["tools_ran"]) or tools_that_ran(seen.get("stdout", ""))
     if ran:
         return {"ok": False, "error": f"reply thrown away: a tool ran ({', '.join(ran)})"}
     if not out["ok"]:
