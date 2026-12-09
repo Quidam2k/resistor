@@ -5,12 +5,15 @@ say whether a numbered, fetched source supports it. The code, not the model,
 decides what counts as SUPPORTED: a quote must appear verbatim in the opened
 source text. Style and tone are out of scope.
 
+Legs run on subscriptions (Claude plan, Google plan, Codex). The paid ones
+(openrouter, credit-opus, credit-sonnet) run only when named in --legs.
+
 Advisory only: this module never sends anything, never touches any outbox,
 and never declares a letter safe to send.
 
 CLI:
     python -m src.three_opinion <letter.md|.txt> [--source URL]...
-        [--legs sonnet,opus,codex] [--gemini-model MODEL] [--no-save]
+        [--legs opus,gemini,codex] [--gemini-model MODEL] [--no-save]
 """
 
 from __future__ import annotations
@@ -29,24 +32,34 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable
 
+from src import plan_legs
 from src.config import DATA_DIR, local_setting, load_user
 from src.http_cache import cached_get
 
 PANTHEON = Path(local_setting("host_root", "PANTHEON_ROOT", "host-app"))
 
-GEMINI_MODEL = "google/gemini-4-argon"
-DRAFT_MODELS = {
-    "sonnet": "claude-sonnet-5-5",
+GEMINI_MODEL = plan_legs.GEMINI_MODEL
+OPENROUTER_MODEL = "google/gemini-4-argon"
+CLAUDE_MODELS = {
     "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
     "sonnet-adversarial": "claude-sonnet-5-5",
 }
-KNOWN_KINDS = tuple(DRAFT_MODELS) + ("codex", "gemini")
+DRAFT_MODELS = {  # paid API credit: only when named
+    "credit-opus": "claude-opus-5-5",
+    "credit-sonnet": "claude-sonnet-5-5",
+}
+DEFAULT_LEGS = ("opus", "gemini", "codex")
+KNOWN_KINDS = tuple(CLAUDE_MODELS) + ("gemini", "codex", "openrouter") + tuple(DRAFT_MODELS)
 LEG_LABELS = {
     "sonnet": "Sonnet",
     "opus": "Opus",
     "codex": "Codex",
     "gemini": "Gemini",
     "sonnet-adversarial": "Sonnet (adversarial)",
+    "openrouter": "OpenRouter Gemini (paid)",
+    "credit-opus": "Opus (paid API credit)",
+    "credit-sonnet": "Sonnet (paid API credit)",
 }
 
 VERDICTS = ("SUPPORTED", "NOT_IN_SOURCES", "CONTRADICTED", "ASK_OR_OPINION")
@@ -476,7 +489,7 @@ def _resolve_draft_path(line: str) -> Path | None:
 
 
 def _run_draft_leg(kind: str, prompt: str) -> tuple[bool, str]:
-    """Run sonnet_draft.sh for sonnet, opus or sonnet-adversarial."""
+    """Run sonnet_draft.sh (paid API credit) for credit-opus or credit-sonnet."""
     path = _write_prompt(prompt)
     try:
         cmd = [
@@ -540,8 +553,8 @@ def _run_codex(prompt: str) -> tuple[bool, str]:
     return True, proc.stdout
 
 
-def _run_gemini(prompt: str) -> tuple[bool, str]:
-    """Call Gemini through the host app's OpenRouter client.
+def _run_openrouter(prompt: str) -> tuple[bool, str]:
+    """Paid: call Gemini through the host app's OpenRouter client.
 
     Loaded by file path: the host's package is also named `src`, so a normal
     import would resolve to this project's src and fail.
@@ -556,10 +569,10 @@ def _run_gemini(prompt: str) -> tuple[bool, str]:
         spec.loader.exec_module(module)
         chat = module.chat
     except Exception as exc:
-        return False, f"gemini import failed: {type(exc).__name__}: {exc}"
+        return False, f"openrouter import failed: {type(exc).__name__}: {exc}"
     result = chat(
         [{"role": "user", "content": prompt}],
-        model=GEMINI_MODEL,
+        model=OPENROUTER_MODEL,
         max_tokens=8000,
         timeout=240,
     )
@@ -568,15 +581,30 @@ def _run_gemini(prompt: str) -> tuple[bool, str]:
     return False, f"{result.get('stage')}: {result.get('error')}"
 
 
+def _run_plan_gemini(prompt: str) -> tuple[bool, str]:
+    path = _write_prompt(prompt)
+    try:
+        return plan_legs.gemini(prompt, path, GEMINI_MODEL)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def run_leg(kind: str, prompt: str) -> tuple[bool, str]:
     """Run one leg. Returns (ok, raw_text_or_reason). Never raises."""
     try:
+        if kind in CLAUDE_MODELS:
+            return plan_legs.claude(CLAUDE_MODELS[kind], prompt)
         if kind in DRAFT_MODELS:
             return _run_draft_leg(kind, prompt)
         if kind == "codex":
             return _run_codex(prompt)
         if kind == "gemini":
-            return _run_gemini(prompt)
+            return _run_plan_gemini(prompt)
+        if kind == "openrouter":
+            return _run_openrouter(prompt)
         return False, f"unknown leg kind: {kind}"
     except subprocess.TimeoutExpired:
         return False, "timed out"
@@ -625,10 +653,13 @@ def _attempt_leg(
 def run_review(
     body: str,
     sources: list[dict],
-    legs: tuple[str, ...] | list[str] = ("sonnet", "opus", "codex"),
+    legs: tuple[str, ...] | list[str] = DEFAULT_LEGS,
     runner: Callable[[str, str], tuple[bool, str]] = run_leg,
 ) -> list[dict]:
-    """Run the requested legs, with fallbacks if the Codex leg fails."""
+    """Run the requested legs; a failed Gemini or Codex gets a second Claude pass.
+
+    No paid leg is ever added here.
+    """
     prompt = build_prompt(body, sources)
     adv_prompt = build_prompt(body, sources, adversarial=True)
     legs = list(dict.fromkeys(legs))  # a repeated leg is not another opinion
@@ -636,24 +667,16 @@ def run_review(
     for kind in legs:
         leg = _new_leg(kind, LEG_LABELS.get(kind, kind), None)
         use = adv_prompt if kind == "sonnet-adversarial" else prompt
-        _attempt_leg(leg, use, sources, runner)
-        results.append(leg)
-        if kind == "codex" and not leg["ran"]:
-            gem = {"ran": False}
-            if "gemini" not in legs:
-                gem = _new_leg(
-                    "gemini", "FALLBACK for Codex: Gemini via OpenRouter", "codex"
-                )
-                _attempt_leg(gem, prompt, sources, runner)
-                results.append(gem)
-            if not gem["ran"] and "sonnet-adversarial" not in legs:
-                adv = _new_leg(
-                    "sonnet-adversarial",
-                    "FALLBACK for Codex: second Sonnet pass, adversarial prompt",
-                    "codex",
-                )
-                _attempt_leg(adv, adv_prompt, sources, runner)
-                results.append(adv)
+        results.append(_attempt_leg(leg, use, sources, runner))
+    failed = [r for r in results if r["name"] in ("gemini", "codex") and not r["ran"]]
+    if failed and "sonnet-adversarial" not in legs:
+        adv = _new_leg(
+            "sonnet-adversarial",
+            f"FALLBACK for {' and '.join(r['label'] for r in failed)}: "
+            "second Claude pass (Sonnet, adversarial prompt)",
+            failed[0]["name"],
+        )
+        results.append(_attempt_leg(adv, adv_prompt, sources, runner))
     return results
 
 
@@ -850,7 +873,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("letter", help="path to the letter (.md or .txt)")
     p.add_argument("--source", action="append", default=[], help="extra source URL")
-    p.add_argument("--legs", default="sonnet,opus,codex", help="comma-separated legs")
+    p.add_argument("--legs", default=",".join(DEFAULT_LEGS),
+                   help="comma-separated legs; openrouter and credit-* cost money")
     p.add_argument("--gemini-model", default=None, help="override Gemini model id")
     p.add_argument("--no-save", action="store_true", help="do not write the report")
     return p

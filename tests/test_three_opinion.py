@@ -145,8 +145,8 @@ def test_constituent_block_never_in_any_prompt():
         return True, good_json()
 
     t.run_review(clean_body(), SOURCES, legs=LEGS, runner=runner)
-    assert kinds == ["sonnet", "opus", "codex", "gemini", "sonnet-adversarial"]
-    assert len(prompts) == 5
+    assert kinds == ["sonnet", "opus", "codex", "sonnet-adversarial"]
+    assert len(prompts) == 4
     for prompt in prompts:
         for bad in ("Pat Example", "12 Elm Street", "97000",
                     "pat@example.com", "555-1234"):
@@ -233,49 +233,41 @@ def test_run_review_all_succeed_clean():
     assert cons["status"] == "CLEAN"
 
 
-def test_codex_refused_gemini_fallback():
-    def runner(kind, prompt):
-        if kind == "codex":
-            return False, "refused by weekly budget gate"
-        return True, good_json()
-
-    legs, cons, report = review(runner)
-    assert [lg["name"] for lg in legs] == ["sonnet", "opus", "codex", "gemini"]
-    assert legs[2]["ran"] is False
-    assert legs[2]["reason"] == "refused by weekly budget gate"
-    assert legs[3]["label"].startswith("FALLBACK for Codex: Gemini")
-    assert legs[3]["ran"] is True
-    assert legs[3]["fallback_for"] == "codex"
-    assert len(cons["ran"]) == 3
-    assert cons["status"] == "CLEAN"
-    assert "Codex: DID NOT RUN (refused by weekly budget gate)" in report
-    assert "FALLBACK for Codex: Gemini via OpenRouter: ran" in report
-
-
-def test_codex_unparseable_gemini_fails_adversarial_fallback():
+def test_failed_codex_gets_a_second_claude_pass_never_a_paid_leg():
     prompts = {}
 
     def runner(kind, prompt):
         prompts[kind] = prompt
         if kind == "codex":
-            return True, "sorry"
-        if kind == "gemini":
-            return False, "config: no key"
+            return False, "refused by weekly budget gate"
         return True, good_json()
 
-    legs, cons, _ = review(runner)
+    legs, cons, report = review(runner)
+    assert [lg["name"] for lg in legs] == ["sonnet", "opus", "codex", "sonnet-adversarial"]
     adv = legs[-1]
-    assert adv["name"] == "sonnet-adversarial"
-    assert adv["ran"] is True
-    assert adv["label"] == "FALLBACK for Codex: second Sonnet pass, adversarial prompt"
+    assert adv["fallback_for"] == "codex"
+    assert adv["label"].startswith("FALLBACK for Codex: second Claude pass")
     assert "Be adversarial" in prompts["sonnet-adversarial"]
     assert "Be adversarial" not in prompts["sonnet"]
     assert cons["status"] == "CLEAN"
+    assert "Codex: DID NOT RUN (refused by weekly budget gate)" in report
+
+
+def test_default_legs_are_subscription_only_even_when_all_fail():
+    kinds = []
+
+    def runner(kind, prompt):
+        kinds.append(kind)
+        return False, "down"
+
+    legs = t.run_review(clean_body(), SOURCES, runner=runner)
+    assert kinds == ["opus", "gemini", "codex", "sonnet-adversarial"]
+    assert legs[-1]["label"].startswith("FALLBACK for Gemini and Codex")
 
 
 def test_all_fallbacks_fail_incomplete():
     def runner(kind, prompt):
-        if kind in ("codex", "gemini", "sonnet-adversarial"):
+        if kind in ("codex", "sonnet-adversarial"):
             return False, "down"
         return True, good_json()
 

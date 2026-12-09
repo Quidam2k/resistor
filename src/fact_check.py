@@ -290,7 +290,7 @@ def merge_results(parts: list[dict]) -> dict:
     return out
 
 
-def check_letters(letters: list[dict], legs: tuple = ("sonnet", "opus", "codex"),
+def check_letters(letters: list[dict], legs: tuple = t.DEFAULT_LEGS,
                   runner: Callable = t.run_leg, fetch: Callable = t.fetch_sources,
                   user: Any = None, _split: bool = False) -> dict:
     """Run the three-opinion check over a batch. Never raises."""
@@ -355,6 +355,8 @@ def render_fact_check_section(result: dict) -> str:
         for item in result.get("not_ran") or []:
             label, reason = (list(item) + ["unknown"])[:2] if isinstance(item, (list, tuple)) else (item, "unknown")
             lines.append(f"Did not run: {_san(label)} ({_san(reason)})")
+        if result.get("not_ran"):
+            lines.append("Only subscription reviewers were tried. A paid one runs only if you say so.")
         srcs = result.get("sources") or []
         opened = sum(1 for s in srcs if s.get("ok"))
         lines.append(f"Sources opened: {opened} of {len(srcs)}")

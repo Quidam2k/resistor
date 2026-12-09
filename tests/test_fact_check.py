@@ -103,7 +103,7 @@ def test_check_letters_clean_and_render():
     assert res["counts"]["SUPPORTED"] == 1
     assert fc.title_prefix(res) == ""
     text = fc.render_fact_check_section(res)
-    assert "## Fact check (advisory)" in text and "Legs that ran: Sonnet, Opus, Codex" in text
+    assert "## Fact check (advisory)" in text and "Legs that ran: Opus, Gemini, Codex" in text
     assert text.rstrip().endswith("Your read and your Approve click are unchanged.")
 
 
