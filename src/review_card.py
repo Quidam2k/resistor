@@ -149,7 +149,8 @@ def filing_extras(update: bool, a) -> list[str]:  # #7369
     """Extra file_for_review flags: --update, the dedup answer, and the card-lint waiver."""
     extra = ["--update"] if update else []
     if a.not_duplicate_of:
-        extra += ["--not-duplicate-of", a.not_duplicate_of, "--why", a.why]
+        cards = [a.not_duplicate_of] if isinstance(a.not_duplicate_of, str) else a.not_duplicate_of
+        extra += [x for c in cards for x in ("--not-duplicate-of", c)] + ["--why", a.why]  # #7715: repeats
     if a.card_lint_waiver:
         extra += ["--card-lint-waiver", a.card_lint_waiver]
     return extra
@@ -258,7 +259,7 @@ def main(argv=None) -> int:
                     help="no claims table: say why (e.g. the letter leans on no outside fact)")
     ap.add_argument("--skip-fact-check", metavar="WHY",
                     help="do not run the automatic fact check; the card says why")
-    ap.add_argument("--not-duplicate-of", help="card the dedup guard matched, when this is a new subject")
+    ap.add_argument("--not-duplicate-of", action="append", help="card the dedup guard matched, when this is a new subject")
     ap.add_argument("--why", help="one line: why it is not a duplicate (with --not-duplicate-of)")
     ap.add_argument("--hold-words-ok", metavar="WHY",
                     help="the card says 'not yet' etc. about the letters' subject, not about holding the send")  # #7369
