@@ -189,6 +189,32 @@ def _find_url(text: str) -> str:
     return m.group(0) if m else ""
 
 
+def claim_excerpts(claims: list[dict] | None) -> dict[str, str]:
+    """url -> the quotes check_claims verified there. A letter carries only two links (#7715),
+    so this is how the rest of its facts still reach the reviewers (and past a 403)."""
+    out: dict[str, list[str]] = {}
+    for c in claims or []:
+        u = normalize_url(str(c.get("url") or ""))
+        q = str(c.get("quote") or "").strip()
+        if u and q and c.get("status") == "CONFIRMED" and q not in out.setdefault(u, []):
+            out[u].append(q)
+    # "[...]" between quotes so a reviewer's quote cannot be verified across two of them
+    return {u: "Verified excerpts from this source:\n" + "\n[...]\n".join(qs) for u, qs in out.items() if qs}
+
+
+def _with_excerpts(urls: list[str], excerpts: dict[str, str], fetched: list[dict]) -> list[dict]:
+    """Source records for footnote urls (fetched live) plus the claims-table urls (excerpts only)."""
+    have = {s.get("url"): s for s in fetched}
+    out = []
+    for u in dict.fromkeys([*urls, *excerpts]):
+        rec = dict(have.get(u) or {"url": u, "ok": False, "text": "", "error": None})
+        if u in excerpts:
+            rec["text"] = "\n\n".join(x for x in [rec.get("text") if rec.get("ok") else "", excerpts[u]] if x)
+            rec["ok"], rec["error"] = True, None
+        out.append({**rec, "n": len(out) + 1})
+    return out
+
+
 def footnote_urls(body: str) -> list[str]:
     """URLs found in the footnotes of a letter body, de-duplicated in order."""
     out: list[str] = []
@@ -292,7 +318,7 @@ def merge_results(parts: list[dict]) -> dict:
 
 def check_letters(letters: list[dict], legs: tuple = t.DEFAULT_LEGS,
                   runner: Callable = t.run_leg, fetch: Callable = t.fetch_sources,
-                  user: Any = None, _split: bool = False) -> dict:
+                  user: Any = None, _split: bool = False, claims: list[dict] | None = None) -> dict:
     """Run the three-opinion check over a batch. Never raises."""
     try:
         if user is None:
@@ -302,14 +328,16 @@ def check_letters(letters: list[dict], legs: tuple = t.DEFAULT_LEGS,
             for u in footnote_urls(str(L.get("body", ""))):
                 if u not in urls:
                     urls.append(u)
-        if not urls:
+        excerpts = claim_excerpts(claims)
+        if not urls and not excerpts:
             return {"status": "NO_SOURCES"}
         text = review_text(letters, user, always_label=_split)
-        sources = fetch(urls)
+        fetched = fetch(urls) if urls else []
+        sources = _with_excerpts(urls, excerpts, fetched)
         size = len(text) + sum(len(x.get("text") or "") for x in sources if x.get("ok"))
         if len(letters) > 1 and size > PROMPT_BUDGET:  # #7396: one prompt for a big batch trips the audience gate ("text too long to judge") and no leg runs
-            have = {x.get("url"): x for x in sources}
-            parts = [check_letters([L], legs, runner, lambda us, _h=have: [_h[u] for u in us if u in _h], user, _split=True)
+            have = {x.get("url"): x for x in fetched}  # without excerpts: each part adds them once
+            parts = [check_letters([L], legs, runner, lambda us, _h=have: [_h[u] for u in us if u in _h], user, _split=True, claims=claims)
                      for L in letters]
             return merge_results(parts)
         legs_out = t.run_review(text, sources, legs=legs, runner=runner)

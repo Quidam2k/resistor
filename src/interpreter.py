@@ -222,7 +222,8 @@ def cmd_pick(args):
            "cannot reply); config/user.yaml has no email yet, so ask Todd "
            "where replies should go")
     print("\nRules: one topic; no em dashes; fact-check against the web before "
-          f"queueing; {ask}; cite sources above for any vote or bill claim.")
+          f"queueing; {ask}; check every vote or bill claim against the sources above; "
+          f"the mailed Sources block carries at most {MAX_CITATIONS} links.")
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +255,32 @@ def split_footnotes(body: str) -> tuple[str, list[tuple[str, str]]]:
     return "\n\n".join(paras[:-1]), notes
 
 
+MAX_CITATIONS = 2  # Todd msg 75063: the mailed letter carries two; the rest stays in the claims table
+LINK_RE = re.compile(r"(?<![@\w.-])(?:https?://)?(?:[A-Za-z0-9-]+\.)+"  # not an email's domain
+                     r"(?:[A-Za-z]{2,}/\S*|(?:com|org|gov|net|edu)\b)")
+RECORD_LIST_RE = re.compile(r"(?im)^\s*what i found on your record\b")
+
+
+def citation_errors(body: str) -> list[str]:
+    """Why a letter cites too much (#7715). Counts footnote lines and links, so one
+    line cannot carry several. The zero-source case is lint_letter's require_sources."""
+    errors = []
+    block = []
+    if split_footnotes(body)[1]:
+        last = re.split(r"\n\s*\n", body.rstrip())[-1].strip().splitlines()
+        block = [ln for ln in last[1:] if ln.strip()]
+    in_block = [len(LINK_RE.findall(ln)) for ln in block]
+    outside = len(LINK_RE.findall(body)) - sum(in_block)
+    cited = sum(max(1, n) for n in in_block) + outside  # a print cite with no link still counts
+    if cited > MAX_CITATIONS:
+        errors.append(f"{cited} citations; a mailed letter carries at most {MAX_CITATIONS}, one link "
+                      "each (#7715). Keep the most load-bearing and leave the rest in the claims table")
+    if RECORD_LIST_RE.search(body):
+        errors.append("carries a 'What I found on your record' list; the record stays in the "
+                      "card's claims table, not the mailed letter (#7715)")
+    return errors
+
+
 def lint_letter(body: str, item: dict,
                 todd_wrote: list[str] = (),
                 require_sources: bool = False) -> tuple[list[str], list[str]]:
@@ -270,6 +297,7 @@ def lint_letter(body: str, item: dict,
         errors.append("no Sources list: end the letter with a 'Sources' paragraph, one "
                       "'[n] publisher, date: link' line per outside fact (#6825); a letter "
                       "with no outside facts passes --no-outside-facts")
+    errors += citation_errors(body)
     url = URL_IN_PROSE_RE.search(prose)
     if url:
         errors.append(f"contains a URL ({url.group(0)}) in the prose; put it in the "

@@ -23,7 +23,7 @@ from src.config import load_user, local_setting
 from src.db import get_letter_by_id
 from src import fact_check
 from src.delivery.router import get_delivery_info
-from src.interpreter import split_footnotes
+from src.interpreter import citation_errors, split_footnotes
 
 PANTHEON = Path(local_setting("host_root", "PANTHEON_ROOT", "host-app"))
 REVIEW_DIR = PANTHEON / "notes" / "review"
@@ -280,10 +280,13 @@ def main(argv=None) -> int:
     unsourced = [l["id"] for l in letters if not split_footnotes(l["body"])[1]]
     if unsourced and not a.skip_fact_check:
         raise SystemExit(f"letters {unsourced} have no Sources list; add footnotes first (#6825)")
+    over = [f"#{l['id']}: {e}" for l in letters for e in citation_errors(l["body"])]
+    if over:
+        raise SystemExit("REFUSED to file this card (#7715), nothing was filed:\n- " + "\n- ".join(over))
+    checked, claims_err = None, ""
     intro = Path(a.intro_file).read_text(encoding="utf-8") if a.intro_file else ""
     sections = []
     if a.claims:
-        checked, claims_err = None, ""
         try:
             checked = fact_check.check_claims(fact_check.load_claims(a.claims))
         except Exception as exc:  # #7396: fail closed; it used to file with "could not be checked"
@@ -306,7 +309,7 @@ def main(argv=None) -> int:
         sections.append("## Fact check (advisory)\n\n"
                         f"Skipped: {fact_check._san(a.skip_fact_check)}{note}")
     else:
-        result = fact_check.check_letters(letters)
+        result = fact_check.check_letters(letters, claims=checked)
         sections.append(fact_check.render_fact_check_section(result))
         a.title = fact_check.title_prefix(result) + a.title
     intro = "\n\n".join(x for x in [intro.strip(), *sections] if x)
